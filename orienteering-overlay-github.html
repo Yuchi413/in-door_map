@@ -1,0 +1,296 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>定向影片疊圖工具</title>
+<meta name="claude:search" content="在室內定向（orienteering）的頭戴相機影片上，疊加地圖與跑者軌跡的網頁工具。使用者載入影片和地圖圖片，邊播放邊在地圖上點出位置，程式自動補出路線，並錄製成帶有地圖小視窗的新影片。類似 headcam orienteering。">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#f6f5f2;--fg:#1c1b1a;--card:#fff;--bd:#d4d1ca;--ac:#b0176b;--mut:#6b6862;color-scheme:light dark;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#171716;--fg:#ecebe7;--card:#222220;--bd:#3b3a37;--ac:#ff6fb5;--mut:#a09d96}}
+:root[data-theme="dark"]{--bg:#171716;--fg:#ecebe7;--card:#222220;--bd:#3b3a37;--ac:#ff6fb5;--mut:#a09d96}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.6 system-ui,"Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif}
+main{max-width:1200px;margin:0 auto;padding:16px}
+h1{font-size:1.35rem;margin:0 0 4px}
+p.sub{margin:0 0 16px;color:var(--mut)}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+@media(max-width:800px){.grid{grid-template-columns:1fr}}
+.box{background:var(--card);border:1px solid var(--bd);border-radius:8px;padding:12px}
+video,#mapView{width:100%;display:block;background:#000;border-radius:4px}
+#mapView{cursor:crosshair;background:var(--bg)}
+button,select,input[type=file]{font:inherit;color:var(--fg);background:var(--card);border:1px solid var(--bd);border-radius:6px;padding:5px 10px}
+button{cursor:pointer}
+button.pri{background:var(--ac);border-color:var(--ac);color:#fff}
+button:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:2px solid var(--ac);outline-offset:2px}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0}
+label{display:flex;gap:6px;align-items:center;color:var(--mut)}
+ol#list{margin:8px 0 0;padding-left:22px;max-height:160px;overflow:auto;color:var(--mut)}
+ol#list li{cursor:pointer}
+ol#list li:hover{color:var(--fg)}
+.hint{color:var(--mut);font-size:.9rem}
+button.on{background:var(--ac);border-color:var(--ac);color:#fff}
+#status{color:var(--ac);min-height:1.5em}
+</style>
+</head>
+<body>
+<main>
+<h1>定向影片疊圖工具</h1>
+<p class="sub">室內沒有 GPS，所以軌跡由你標記：播放影片，每當位置有變化就在右邊地圖上點一下，中間的路線會自動補出來。檔案只在你的瀏覽器處理，不會上傳。</p>
+
+<div class="row">
+  <label>影片 <input type="file" id="vf" accept="video/*"></label>
+  <label>各樓層地圖（可多選，依檔名排序） <input type="file" id="mf" accept="image/*" multiple></label>
+</div>
+
+<div class="grid">
+  <div class="box">
+    <video id="v" controls playsinline></video>
+    <div class="row">
+      <button id="b-1">-1 秒</button><button id="b-01">-0.1</button>
+      <button id="b+01">+0.1</button><button id="b+1">+1 秒</button>
+      <label>速度
+        <select id="rate"><option>0.25</option><option>0.5</option><option selected>1</option><option>1.5</option><option>2</option></select>
+      </label>
+    </div>
+    <div class="hint">快捷鍵：空白鍵 播放／暫停，← → 前後 1 秒（Shift 為 0.1 秒），Z 復原上一點，數字鍵 1–9 切換樓層。換樓層時，先切到新樓層的分頁，再點位置。</div>
+  </div>
+  <div class="box">
+    <div class="row" id="tabs"></div>
+    <canvas id="mapView" width="800" height="600"></canvas>
+    <div class="hint" id="curfl"></div>
+    <div class="row">
+      <button id="undo">復原上一點</button>
+      <button id="clear">清除全部</button>
+      <button id="save">匯出標記 JSON</button>
+      <label>匯入 <input type="file" id="jf" accept=".json,application/json"></label>
+    </div>
+    <ol id="list"></ol>
+  </div>
+</div>
+
+<div class="box" style="margin-top:16px">
+  <strong>輸出預覽與設定</strong>
+  <canvas id="pv" width="640" height="360" style="width:100%;max-width:960px;margin-top:8px;display:block;background:#000;border-radius:4px"></canvas>
+  <div class="hint">這是輸出影片的即時預覽，拖動下方的設定就能看到地圖的位置、大小和不透明度。</div>
+  <div class="row">
+    <label>位置
+      <select id="corner"><option value="br">右下</option><option value="bl">左下</option><option value="tr">右上</option><option value="tl">左上</option></select>
+    </label>
+    <label>地圖寬度 <input type="range" id="size" min="15" max="60" value="32"></label>
+    <label>不透明度 <input type="range" id="op" min="30" max="100" value="90"></label>
+    <label>線條粗細 <input type="range" id="lw" min="1" max="10" value="4"></label>
+    <label>路線保留 <input type="range" id="trail" min="0" max="120" step="5" value="20"> <span id="trv">20 秒</span></label>
+  </div>
+  <div class="row">
+    <button class="pri" id="exp" disabled>錄製輸出影片</button>
+    <button id="dl" hidden>下載輸出影片</button>
+    <span id="status"></span>
+  </div>
+  <div class="hint">輸出方式是即時播放並錄製，所以需要等影片完整播放一次（請保持此分頁在前景）。瀏覽器若只支援 WebM，可再用 HandBrake 或 ffmpeg 轉成 MP4。</div>
+</div>
+</main>
+
+<script>
+const $=id=>document.getElementById(id);
+const v=$('v'), mv=$('mapView'), mctx=mv.getContext('2d');
+let maps=[], fl=0, pts=[], exporting=false;
+const MAG='#d4166f';
+const trail=()=>+$('trail').value; // 0 = 不限制
+
+function pos(t){
+  if(!pts.length) return null;
+  if(t<=pts[0].t) return pts[0];
+  const l=pts[pts.length-1];
+  if(t>=l.t) return l;
+  for(let i=1;i<pts.length;i++){
+    if(t<=pts[i].t){
+      const a=pts[i-1], b=pts[i];
+      if(a.f!==b.f) return a;
+      const k=(t-a.t)/(b.t-a.t||1);
+      return {x:a.x+(b.x-a.x)*k, y:a.y+(b.y-a.y)*k, f:a.f};
+    }
+  }
+}
+function drawMap(c,x0,y0,w,h,t,lw,f,marks){
+  const im=maps[f]&&maps[f].img; if(!im) return;
+  c.drawImage(im,x0,y0,w,h);
+  if(!pts.length) return;
+  const P=p=>[x0+p.x*w, y0+p.y*h];
+  c.lineWidth=lw; c.lineJoin='round'; c.lineCap='round'; c.strokeStyle=MAG;
+  c.beginPath();
+  const D=trail(), t0=D>0?t-D:-1e9;
+  const vis=pts.filter(p=>p.t<=t), cur=pos(t), L=cur?vis.concat([{...cur,t}]):vis;
+  for(let i=1;i<L.length;i++){
+    const a=L[i-1], b=L[i];
+    if(a.f!==f||b.f!==f||b.t<t0) continue;
+    const k=a.t>=t0?0:(t0-a.t)/((b.t-a.t)||1);
+    const [ax,ay]=P({x:a.x+(b.x-a.x)*k,y:a.y+(b.y-a.y)*k}),[bx,by]=P(b);
+    c.moveTo(ax,ay); c.lineTo(bx,by);
+  }
+  c.stroke();
+  for(const p of pts){
+    if(p.t>t) break;
+    if(!marks||p.f!==f||p.t<t0) continue; const [x,y]=P(p); c.beginPath(); c.arc(x,y,lw*0.9,0,7); c.fillStyle='#fff'; c.fill(); c.lineWidth=lw*0.5; c.stroke();
+  }
+  if(cur&&cur.f===f){
+    const [x,y]=P(cur);
+    c.beginPath(); c.arc(x,y,lw*2.2,0,7); c.fillStyle=MAG; c.fill();
+    c.lineWidth=lw*0.6; c.strokeStyle='#fff'; c.stroke();
+  }
+}
+function fit(){
+  if(!maps[fl]) return;
+  const r=maps[fl].img.naturalHeight/maps[fl].img.naturalWidth;
+  mv.width=1000; mv.height=Math.round(1000*r);
+}
+const pv=$('pv'), pctx=pv.getContext('2d');
+function composite(c,W,H){
+  c.drawImage(v,0,0,W,H);
+  const mw=W*(+$('size').value)/100, m=Math.round(W*0.015), cr=$('corner').value;
+  const lw=Math.max(2,+$('lw').value*mw/350);
+  const cp=pos(v.currentTime), f=cp?cp.f:fl, im=maps[f]&&maps[f].img;
+  if(!im) return;
+  const mh=mw*im.naturalHeight/im.naturalWidth;
+  const x0=cr.endsWith('l')?m:W-mw-m, y0=cr.startsWith('t')?m:H-mh-m;
+  c.save(); c.globalAlpha=+$('op').value/100;
+  c.fillStyle='#fff'; c.fillRect(x0-3,y0-3,mw+6,mh+6);
+  drawMap(c,x0,y0,mw,mh,v.currentTime,lw,f);
+  c.restore();
+}
+function loop(){
+  if(v.videoWidth&&v.readyState>=2){
+    const pw=Math.min(960,v.videoWidth), ph=Math.round(pw*v.videoHeight/v.videoWidth);
+    if(pv.width!==pw||pv.height!==ph){pv.width=pw;pv.height=ph;}
+    composite(pctx,pw,ph);
+  }
+  mctx.clearRect(0,0,mv.width,mv.height);
+  $('trv').textContent=trail()?trail()+' 秒':'不限';
+  const cf=pos(v.currentTime); $('curfl').textContent=cf&&maps[cf.f]?'影片目前所在樓層：'+maps[cf.f].name:'';
+  if(maps[fl]) drawMap(mctx,0,0,mv.width,mv.height,v.currentTime,Math.max(2,+$('lw').value*mv.width/700),fl,true);
+  else{mctx.fillStyle='#888';mctx.font='24px system-ui';mctx.fillText('請先載入地圖圖片',30,50);}
+  requestAnimationFrame(loop);
+}
+loop();
+
+function refreshList(){
+  $('list').innerHTML='';
+  pts.forEach((p,i)=>{
+    const li=document.createElement('li');
+    li.textContent=fmt(p.t)+'　'+(maps[p.f]?maps[p.f].name:'')+'（點選跳到此時間）';
+    li.onclick=()=>{v.currentTime=p.t; setFloor(p.f);};
+    $('list').appendChild(li);
+  });
+  $('exp').disabled=!(v.src&&maps.length&&pts.length&&!exporting);
+}
+const fmt=t=>{const m=Math.floor(t/60),s=(t%60).toFixed(1);return m+':'+(s<10?'0':'')+s};
+
+$('vf').onchange=e=>{const f=e.target.files[0]; if(f){v.src=URL.createObjectURL(f); v.onloadedmetadata=refreshList;}};
+function renderTabs(){
+  $('tabs').innerHTML='';
+  maps.forEach((m,i)=>{
+    const b=document.createElement('button'); b.textContent=(i+1)+' '+m.name; b.className=i===fl?'on':'';
+    b.onclick=()=>setFloor(i); $('tabs').appendChild(b);
+  });
+}
+function setFloor(i){ if(!maps[i]) return; fl=i; fit(); renderTabs(); }
+$('mf').onchange=async e=>{
+  const fs=[...e.target.files].sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true}));
+  if(!fs.length) return;
+  maps=await Promise.all(fs.map(f=>new Promise(r=>{
+    const i=new Image(); i.onload=()=>r({img:i,name:f.name.replace(/\.[^.]+$/,'')}); i.src=URL.createObjectURL(f);
+  })));
+  pts=pts.filter(p=>p.f<maps.length);
+  setFloor(0); refreshList();
+};
+mv.addEventListener('click',e=>{
+  if(!maps[fl]||!v.src||exporting) return;
+  const r=mv.getBoundingClientRect();
+  const x=(e.clientX-r.left)/r.width, y=(e.clientY-r.top)/r.height;
+  const t=+v.currentTime.toFixed(2);
+  pts=pts.filter(p=>Math.abs(p.t-t)>0.05);
+  pts.push({t,x,y,f:fl}); pts.sort((a,b)=>a.t-b.t);
+  refreshList();
+});
+$('undo').onclick=()=>{pts.pop();refreshList()};
+$('clear').onclick=()=>{if(pts.length&&confirm===undefined){}; pts=[];refreshList()};
+async function saveFile(name,data){
+  const blob=data instanceof Blob?data:new Blob([data]);
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(blob); a.download=name; a.click();
+  $('status').textContent='已下載 '+name;
+}
+let lastBlob=null, lastName='';
+$('dl').onclick=()=>{if(lastBlob) saveFile(lastName,lastBlob);};
+$('save').onclick=()=>{
+  saveFile('track-points.json',JSON.stringify(pts));
+};
+$('jf').onchange=async e=>{
+  const f=e.target.files[0]; if(!f) return;
+  try{pts=JSON.parse(await f.text()).filter(p=>isFinite(p.t)&&isFinite(p.x)&&isFinite(p.y)).map(p=>({...p,f:p.f||0})).sort((a,b)=>a.t-b.t);}catch(_){$('status').textContent='JSON 讀取失敗';}
+  refreshList();
+};
+const seek=d=>{v.currentTime=Math.max(0,v.currentTime+d)};
+$('b-1').onclick=()=>seek(-1);$('b-01').onclick=()=>seek(-.1);$('b+01').onclick=()=>seek(.1);$('b+1').onclick=()=>seek(1);
+$('rate').onchange=()=>{v.playbackRate=+$('rate').value};
+document.addEventListener('keydown',e=>{
+  if(['INPUT','SELECT','TEXTAREA'].includes(e.target.tagName)&&e.target.type!=='range') return;
+  if(e.target.tagName==='BUTTON'&&e.key===' ') return;
+  if(e.key===' '){e.preventDefault(); v.paused?v.play():v.pause();}
+  else if(e.key==='ArrowRight'){e.preventDefault(); seek(e.shiftKey?.1:1);}
+  else if(e.key==='ArrowLeft'){e.preventDefault(); seek(e.shiftKey?-.1:-1);}
+  else if(e.key.toLowerCase()==='z'){pts.pop();refreshList();}
+  else if(/^[1-9]$/.test(e.key)){setFloor(+e.key-1);}
+});
+
+$('exp').onclick=async()=>{
+  const W=v.videoWidth,H=v.videoHeight;
+  if(!W) return;
+  exporting=true; $('exp').disabled=true; $('dl').hidden=true;
+  const cv=document.createElement('canvas'); cv.width=W; cv.height=H;
+  const c=cv.getContext('2d');
+  const out=cv.captureStream(30);
+  let vs; try{vs=v.captureStream();}catch(_){}
+  if(vs) vs.getAudioTracks().forEach(t=>out.addTrack(t));
+  const types=['video/mp4;codecs=avc1','video/webm;codecs=vp9,opus','video/webm;codecs=vp8,opus','video/webm'];
+  const mime=types.find(t=>window.MediaRecorder&&MediaRecorder.isTypeSupported(t))||'';
+  let rec; try{rec=new MediaRecorder(out,{mimeType:mime,videoBitsPerSecond:8e6});}catch(_){$('status').textContent='此瀏覽器不支援錄製';exporting=false;refreshList();return;}
+  const chunks=[]; rec.ondataavailable=e=>e.data.size&&chunks.push(e.data);
+  const mw=W*(+$('size').value)/100;
+  const m=Math.round(W*0.015), cr=$('corner').value;
+  const lw=Math.max(2,+$('lw').value*mw/350);
+  v.pause(); v.currentTime=0; v.playbackRate=1;
+  await new Promise(r=>{v.onseeked=r;});
+  v.onseeked=null;
+  let run=true;
+  const draw=()=>{
+    if(!run) return;
+    c.drawImage(v,0,0,W,H);
+    const cp=pos(v.currentTime), f=cp?cp.f:0, im=maps[f]&&maps[f].img;
+    if(im){
+      const mh=mw*im.naturalHeight/im.naturalWidth;
+      const x0=cr.endsWith('l')?m:W-mw-m, y0=cr.startsWith('t')?m:H-mh-m;
+      c.save(); c.globalAlpha=+$('op').value/100;
+      c.fillStyle='#fff'; c.fillRect(x0-3,y0-3,mw+6,mh+6);
+      drawMap(c,x0,y0,mw,mh,v.currentTime,lw,f);
+      c.restore();
+    }
+    $('status').textContent='錄製中… '+fmt(v.currentTime)+' / '+fmt(v.duration);
+    requestAnimationFrame(draw);
+  };
+  rec.start(500); draw(); v.play();
+  v.onended=()=>{
+    run=false; rec.stop(); v.onended=null;
+    rec.onstop=()=>{
+      const ext=mime.includes('mp4')?'mp4':'webm';
+      lastBlob=new Blob(chunks,{type:mime||'video/webm'}); lastName='orienteering-overlay.'+ext;
+      $('dl').hidden=false;
+      $('status').textContent='錄製完成，請按「下載輸出影片」儲存 .'+ext;
+      exporting=false; refreshList();
+    };
+  };
+};
+</script>
+</body>
+</html>

@@ -159,9 +159,13 @@ function composite(c,W,H){
   drawMap(c,x0,y0,mw,mh,v.currentTime,lw,f);
   c.restore();
 }
-function loop(){
+let lastDraw=0;
+function loop(ts){
+  requestAnimationFrame(loop);
+  if(exporting||ts-lastDraw<66) return;
+  lastDraw=ts;
   if(v.videoWidth&&v.readyState>=2){
-    const pw=Math.min(960,v.videoWidth), ph=Math.round(pw*v.videoHeight/v.videoWidth);
+    const pw=Math.min(720,v.videoWidth), ph=Math.round(pw*v.videoHeight/v.videoWidth);
     if(pv.width!==pw||pv.height!==ph){pv.width=pw;pv.height=ph;}
     composite(pctx,pw,ph);
   }
@@ -170,9 +174,8 @@ function loop(){
   const cf=pos(v.currentTime); $('curfl').textContent=cf&&maps[cf.f]?'影片目前所在樓層：'+maps[cf.f].name:'';
   if(maps[fl]) drawMap(mctx,0,0,mv.width,mv.height,v.currentTime,Math.max(2,+$('lw').value*mv.width/700),fl,true);
   else{mctx.fillStyle='#888';mctx.font='24px system-ui';mctx.fillText('請先載入地圖圖片',30,50);}
-  requestAnimationFrame(loop);
 }
-loop();
+requestAnimationFrame(loop);
 
 function refreshList(){
   $('list').innerHTML='';
@@ -250,12 +253,14 @@ $('exp').onclick=async()=>{
   exporting=true; $('exp').disabled=true; $('dl').hidden=true;
   const cv=document.createElement('canvas'); cv.width=W; cv.height=H;
   const c=cv.getContext('2d');
-  const out=cv.captureStream(30);
+  const manual=!!v.requestVideoFrameCallback;
+  const out=cv.captureStream(manual?0:30);
+  const vtrack=out.getVideoTracks()[0];
   let vs; try{vs=v.captureStream();}catch(_){}
   if(vs) vs.getAudioTracks().forEach(t=>out.addTrack(t));
   const types=['video/mp4;codecs=avc1','video/webm;codecs=vp9,opus','video/webm;codecs=vp8,opus','video/webm'];
   const mime=types.find(t=>window.MediaRecorder&&MediaRecorder.isTypeSupported(t))||'';
-  let rec; try{rec=new MediaRecorder(out,{mimeType:mime,videoBitsPerSecond:8e6});}catch(_){$('status').textContent='此瀏覽器不支援錄製';exporting=false;refreshList();return;}
+  let rec; try{rec=new MediaRecorder(out,{mimeType:mime,videoBitsPerSecond:Math.min(40e6,Math.max(12e6,W*H*8))});}catch(_){$('status').textContent='此瀏覽器不支援錄製';exporting=false;refreshList();return;}
   const chunks=[]; rec.ondataavailable=e=>e.data.size&&chunks.push(e.data);
   const mw=W*(+$('size').value)/100;
   const m=Math.round(W*0.015), cr=$('corner').value;
@@ -277,7 +282,8 @@ $('exp').onclick=async()=>{
       c.restore();
     }
     $('status').textContent='錄製中… '+fmt(v.currentTime)+' / '+fmt(v.duration);
-    requestAnimationFrame(draw);
+    if(manual){ if(vtrack.requestFrame) vtrack.requestFrame(); v.requestVideoFrameCallback(draw); }
+    else requestAnimationFrame(draw);
   };
   rec.start(500); draw(); v.play();
   v.onended=()=>{

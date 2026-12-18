@@ -79,9 +79,9 @@ button.on{background:var(--ac);border-color:var(--ac);color:#fff}
     <label>位置
       <select id="corner"><option value="br">右下</option><option value="bl">左下</option><option value="tr">右上</option><option value="tl">左上</option></select>
     </label>
-    <label>地圖寬度 <input type="range" id="size" min="15" max="60" value="32"></label>
-    <label>不透明度 <input type="range" id="op" min="30" max="100" value="90"></label>
-    <label>線條粗細 <input type="range" id="lw" min="1" max="10" value="4"></label>
+    <label>地圖寬度 <input type="range" id="size" min="15" max="60" value="32"> <span id="sizev"></span></label>
+    <label>不透明度 <input type="range" id="op" min="30" max="100" value="90"> <span id="opv"></span></label>
+    <label>線條粗細 <input type="range" id="lw" min="1" max="10" value="4"> <span id="lwv"></span></label>
     <label>路線保留 <input type="range" id="trail" min="0" max="120" step="5" value="20"> <span id="trv">20 秒</span></label>
   </div>
   <div class="row">
@@ -320,8 +320,16 @@ async function expMp4(){
       nch=Math.min(2,buf.numberOfChannels);
     }catch(_){withAudio=false; st.textContent='聲音解析失敗，將輸出無聲影片…';}
   }
-  const target=new Mp4Muxer.ArrayBufferTarget();
-  const muxer=new Mp4Muxer.Muxer({target,fastStart:'in-memory',firstTimestampBehavior:'cross-track-offset',
+  // 長影片（十幾分鐘）直接邊輸出邊寫入瀏覽器的暫存檔，避免整支影片都放在記憶體裡而當機
+  let target, fileHandle=null, writable=null;
+  try{
+    const root=await navigator.storage.getDirectory();
+    try{ for await (const [nm] of root.entries()){ if(nm.startsWith('overlay-')) await root.removeEntry(nm).catch(()=>{}); } }catch(_){}
+    fileHandle=await root.getFileHandle('overlay-'+Date.now()+'.mp4',{create:true});
+    writable=await fileHandle.createWritable();
+    target=new Mp4Muxer.FileSystemWritableFileStreamTarget(writable);
+  }catch(_){ fileHandle=null; writable=null; target=new Mp4Muxer.ArrayBufferTarget(); }
+  const muxer=new Mp4Muxer.Muxer({target,fastStart:writable?false:'in-memory',firstTimestampBehavior:'cross-track-offset',
     video:{codec:'avc',width:W,height:H},
     ...(withAudio?{audio:{codec:'aac',numberOfChannels:nch,sampleRate:48000}}:{})});
   let err=null;
@@ -376,19 +384,32 @@ async function expMp4(){
     await venc.flush(); venc.close();
     if(err) throw err;
     muxer.finalize();
-    lastBlob=new Blob([target.buffer],{type:'video/mp4'}); lastName='orienteering-overlay.mp4';
+    let size;
+    if(writable){ await writable.close(); writable=null; lastBlob=await fileHandle.getFile(); size=lastBlob.size; }
+    else{ lastBlob=new Blob([target.buffer],{type:'video/mp4'}); size=target.buffer.byteLength; }
+    lastName='orienteering-overlay.mp4';
     $('dl').hidden=false;
     const short=last<v.duration*0.95;
-    st.textContent='輸出完成（'+n+' 幀，'+Math.round(target.buffer.byteLength/1048576)+' MB，結束於 '+fmt(last)+' / '+fmt(v.duration)+'）'+(short?'。警告：長度不足，可能中途被中斷':'，請按「下載輸出影片」儲存。');
+    st.textContent='輸出完成（'+n+' 幀，'+Math.round(size/1048576)+' MB，結束於 '+fmt(last)+' / '+fmt(v.duration)+'）'+(short?'。警告：長度不足，可能中途被中斷':'，請按「下載輸出影片」儲存。');
   }catch(e){
     document.removeEventListener('visibilitychange',vis);
     v.onended=null; v.pause(); v.muted=wasMuted;
+    if(writable){ try{await writable.abort();}catch(_){} }
     st.textContent='輸出失敗：'+((e&&e.message)||e);
   }
   if(ac) ac.close();
   if(wl) try{wl.release();}catch(_){}
   exporting=false; refreshList();
 }
+function showVals(){
+  const sz=+$('size').value;
+  $('sizev').textContent=sz+'%'+(v.videoWidth?'（約 '+Math.round(v.videoWidth*sz/100)+' px）':'');
+  $('opv').textContent=$('op').value+'%';
+  $('lwv').textContent=$('lw').value;
+}
+['size','op','lw'].forEach(id=>$(id).addEventListener('input',showVals));
+v.addEventListener('loadedmetadata',showVals);
+showVals();
 $('fsp').value=/Android|iPhone|iPad/i.test(navigator.userAgent)?'1':'4';
 $('exp').onclick=()=>{ (window.VideoEncoder&&window.Mp4Muxer&&v.requestVideoFrameCallback)?expMp4():expRecorder(); };
 </script>
